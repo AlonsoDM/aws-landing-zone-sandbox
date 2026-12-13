@@ -212,6 +212,9 @@ aws-landing-zone-sandbox/
 ├── README.md
 ├── docs/
 │   └── architecture.md          # diagram (Mermaid)
+├── lambdas/
+│   └── tag_checker/
+│       └── index.py             # code of the tag checker Lambda
 ├── templates/
 │   ├── 00-github-oidc.yaml      # role for GitHub Actions (deployed by hand once)  - account A
 │   ├── 10-base.yaml             # alerts SNS topic + artifacts bucket              - account A and sandbox-dev
@@ -457,11 +460,64 @@ aws cloudformation describe-stack-resource-drifts --stack-name sandbox-web \
 
 A Python Lambda runs once a day, checks EC2 instances, EBS volumes and S3 buckets, and emails you through SNS a list of those missing `Project`, `Owner` or `Environment`.
 
-`templates/30-tag-checker.yaml`:
+The code lives in its own file, `lambdas/tag_checker/index.py`:
+
+```python
+import os
+import boto3
+from botocore.exceptions import ClientError
+
+REQUIRED = ["Project", "Owner", "Environment"]
+ec2 = boto3.client("ec2")
+s3 = boto3.client("s3")
+sns = boto3.client("sns")
+
+def missing(tags):
+    keys = {t["Key"] for t in (tags or [])}
+    return [k for k in REQUIRED if k not in keys]
+
+def handler(event, context):
+    findings = []
+    for page in ec2.get_paginator("describe_instances").paginate():
+        for res in page["Reservations"]:
+            for i in res["Instances"]:
+                if i["State"]["Name"] == "terminated":
+                    continue
+                m = missing(i.get("Tags"))
+                if m:
+                    findings.append(f"EC2 {i['InstanceId']}: missing {', '.join(m)}")
+    for page in ec2.get_paginator("describe_volumes").paginate():
+        for v in page["Volumes"]:
+            m = missing(v.get("Tags"))
+            if m:
+                findings.append(f"EBS {v['VolumeId']}: missing {', '.join(m)}")
+    for b in s3.list_buckets()["Buckets"]:
+        try:
+            tags = s3.get_bucket_tagging(Bucket=b["Name"])["TagSet"]
+        except ClientError:
+            tags = []
+        m = missing(tags)
+        if m:
+            findings.append(f"S3 {b['Name']}: missing {', '.join(m)}")
+    if findings:
+        sns.publish(
+            TopicArn=os.environ["TOPIC_ARN"],
+            Subject=f"[sandbox] {len(findings)} untagged resources",
+            Message="\n".join(findings),
+        )
+    return {"untagged": len(findings), "findings": findings}
+```
+
+`templates/30-tag-checker.yaml` points to that folder:
 
 ```yaml
 AWSTemplateFormatVersion: '2010-09-09'
 Description: Daily Lambda that reports resources missing required tags
+Metadata:
+  cfn-lint:
+    config:
+      ignore_checks:
+        - W3002  # Code is a local folder, uploaded by 'aws cloudformation package'
 Resources:
   TagCheckerRole:
     Type: AWS::IAM::Role
@@ -501,51 +557,7 @@ Resources:
       Environment:
         Variables:
           TOPIC_ARN: !ImportValue sandbox-AlertsTopicArn
-      Code:
-        ZipFile: |
-          import os
-          import boto3
-          from botocore.exceptions import ClientError
-
-          REQUIRED = ["Project", "Owner", "Environment"]
-          ec2 = boto3.client("ec2")
-          s3 = boto3.client("s3")
-          sns = boto3.client("sns")
-
-          def missing(tags):
-              keys = {t["Key"] for t in (tags or [])}
-              return [k for k in REQUIRED if k not in keys]
-
-          def handler(event, context):
-              findings = []
-              for page in ec2.get_paginator("describe_instances").paginate():
-                  for res in page["Reservations"]:
-                      for i in res["Instances"]:
-                          if i["State"]["Name"] == "terminated":
-                              continue
-                          m = missing(i.get("Tags"))
-                          if m:
-                              findings.append(f"EC2 {i['InstanceId']}: missing {', '.join(m)}")
-              for page in ec2.get_paginator("describe_volumes").paginate():
-                  for v in page["Volumes"]:
-                      m = missing(v.get("Tags"))
-                      if m:
-                          findings.append(f"EBS {v['VolumeId']}: missing {', '.join(m)}")
-              for b in s3.list_buckets()["Buckets"]:
-                  try:
-                      tags = s3.get_bucket_tagging(Bucket=b["Name"])["TagSet"]
-                  except ClientError:
-                      tags = []
-                  m = missing(tags)
-                  if m:
-                      findings.append(f"S3 {b['Name']}: missing {', '.join(m)}")
-              if findings:
-                  sns.publish(
-                      TopicArn=os.environ["TOPIC_ARN"],
-                      Subject=f"[sandbox] {len(findings)} untagged resources",
-                      Message="\n".join(findings),
-                  )
-              return {"untagged": len(findings), "findings": findings}
+      Code: ../lambdas/tag_checker
   DailySchedule:
     Type: AWS::Events::Rule
     Properties:
@@ -562,11 +574,18 @@ Resources:
       SourceArn: !GetAtt DailySchedule.Arn
 ```
 
+`aws cloudformation package` zips the folder, uploads it to the artifacts bucket from `sandbox-base` and writes a copy of the template that points to the upload. Deploy that copy.
+
 Deploy it and test it without waiting a day (the `sandbox-web` stack should exist, so there is something to check):
 
 ```bash
+BUCKET=sandbox-artifacts-$(aws sts get-caller-identity --query Account --output text)
+
+aws cloudformation package --template-file templates/30-tag-checker.yaml \
+  --s3-bucket $BUCKET --output-template-file /tmp/30-tag-checker.yaml
+
 aws cloudformation deploy --stack-name sandbox-tag-checker \
-  --template-file templates/30-tag-checker.yaml \
+  --template-file /tmp/30-tag-checker.yaml \
   --capabilities CAPABILITY_IAM --tags $TAGS
 
 aws lambda invoke --function-name sandbox-tag-checker out.json && cat out.json
@@ -738,8 +757,11 @@ jobs:
 
       - name: Tag checker
         run: |
+          BUCKET=sandbox-artifacts-$(aws sts get-caller-identity --query Account --output text)
+          aws cloudformation package --template-file templates/30-tag-checker.yaml \
+            --s3-bucket $BUCKET --output-template-file /tmp/30-tag-checker.yaml
           aws cloudformation deploy --stack-name sandbox-tag-checker \
-            --template-file templates/30-tag-checker.yaml \
+            --template-file /tmp/30-tag-checker.yaml \
             --capabilities CAPABILITY_IAM --tags $TAGS --no-fail-on-empty-changeset
 ```
 

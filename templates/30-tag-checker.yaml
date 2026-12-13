@@ -1,0 +1,61 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Daily Lambda that reports resources missing required tags
+Metadata:
+  cfn-lint:
+    config:
+      ignore_checks:
+        - W3002  # Code is a local folder, uploaded by 'aws cloudformation package'
+Resources:
+  TagCheckerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: read-tags-and-notify
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ec2:DescribeInstances
+                  - ec2:DescribeVolumes
+                  - s3:ListAllMyBuckets
+                  - s3:GetBucketTagging
+                Resource: '*'
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !ImportValue sandbox-AlertsTopicArn
+  TagCheckerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: sandbox-tag-checker
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 60
+      Role: !GetAtt TagCheckerRole.Arn
+      Environment:
+        Variables:
+          TOPIC_ARN: !ImportValue sandbox-AlertsTopicArn
+      Code: ../lambdas/tag_checker
+  DailySchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: rate(1 day)
+      Targets:
+        - Arn: !GetAtt TagCheckerFunction.Arn
+          Id: tag-checker
+  AllowEventBridge:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref TagCheckerFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt DailySchedule.Arn
