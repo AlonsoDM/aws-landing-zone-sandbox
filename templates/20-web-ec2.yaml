@@ -40,6 +40,7 @@ Resources:
     Properties:
       ImageId: !Ref LatestAmiId
       InstanceType: !Ref InstanceType
+      PropagateTagsToVolumeOnCreation: true
       SubnetId: !ImportValue sandbox-PublicSubnetId
       SecurityGroupIds:
         - !Ref WebSecurityGroup
