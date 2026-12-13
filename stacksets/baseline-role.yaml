@@ -1,0 +1,22 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Baseline - read-only audit role in every account
+Parameters:
+  ManagementAccountId:
+    Type: String
+Resources:
+  AuditorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: sandbox-readonly-auditor
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${ManagementAccountId}:root
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/ReadOnlyAccess
+      Tags:
+        - Key: Project
+          Value: aws-sandbox

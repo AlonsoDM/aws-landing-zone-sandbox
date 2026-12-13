@@ -1,0 +1,46 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Service Catalog portfolio with an S3 product and TagOptions
+Parameters:
+  PrincipalPattern:
+    Type: String
+    # The first * covers the Region segment in Identity Center role paths (.../sso.amazonaws.com/us-east-2/...)
+    Default: arn:aws:iam:::role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_AWSAdministratorAccess_*
+    Description: Who may launch products (your Identity Center admin role)
+Resources:
+  Portfolio:
+    Type: AWS::ServiceCatalog::Portfolio
+    Properties:
+      DisplayName: Sandbox - approved resources
+      ProviderName: Cloud Team
+  S3Product:
+    Type: AWS::ServiceCatalog::CloudFormationProduct
+    Properties:
+      Name: Secure S3 bucket
+      Owner: Cloud Team
+      ProvisioningArtifactParameters:
+        - Name: v1
+          Info:
+            LoadTemplateFromURL: !Sub
+              - https://${Bucket}.s3.${AWS::Region}.amazonaws.com/products/s3-bucket-tagged.yaml
+              - Bucket: !ImportValue sandbox-ArtifactsBucket
+  ProductInPortfolio:
+    Type: AWS::ServiceCatalog::PortfolioProductAssociation
+    Properties:
+      PortfolioId: !Ref Portfolio
+      ProductId: !Ref S3Product
+  AccessForAdmins:
+    Type: AWS::ServiceCatalog::PortfolioPrincipalAssociation
+    Properties:
+      PortfolioId: !Ref Portfolio
+      PrincipalARN: !Ref PrincipalPattern
+      PrincipalType: IAM_PATTERN
+  CostCenterTag:
+    Type: AWS::ServiceCatalog::TagOption
+    Properties:
+      Key: CostCenter
+      Value: sandbox
+  CostCenterOnPortfolio:
+    Type: AWS::ServiceCatalog::TagOptionAssociation
+    Properties:
+      ResourceId: !Ref Portfolio
+      TagOptionId: !Ref CostCenterTag
