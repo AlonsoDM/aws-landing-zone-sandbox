@@ -1,0 +1,62 @@
+name: deploy
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  id-token: write   # required to request the OIDC token
+  contents: read
+
+env:
+  AWS_REGION: us-east-2
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: pip install cfn-lint
+      - run: cfn-lint templates/*.yaml templates/products/*.yaml
+
+  deploy:
+    needs: lint
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      TAGS: Project=aws-sandbox Owner=${{ vars.OWNER }} Environment=dev
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Base
+        run: |
+          aws cloudformation deploy --stack-name sandbox-base \
+            --template-file templates/10-base.yaml \
+            --parameter-overrides AlertEmail=${{ vars.ALERT_EMAIL }} \
+            --tags $TAGS --no-fail-on-empty-changeset
+
+      - name: Network
+        run: |
+          aws cloudformation deploy --stack-name sandbox-network \
+            --template-file templates/15-network.yaml \
+            --tags $TAGS --no-fail-on-empty-changeset
+
+      - name: Web EC2
+        run: |
+          aws cloudformation deploy --stack-name sandbox-web \
+            --template-file templates/20-web-ec2.yaml \
+            --capabilities CAPABILITY_IAM --tags $TAGS --no-fail-on-empty-changeset
+
+      - name: Tag checker
+        run: |
+          BUCKET=sandbox-artifacts-$(aws sts get-caller-identity --query Account --output text)
+          aws cloudformation package --template-file templates/30-tag-checker.yaml \
+            --s3-bucket $BUCKET --output-template-file /tmp/30-tag-checker.yaml
+          aws cloudformation deploy --stack-name sandbox-tag-checker \
+            --template-file /tmp/30-tag-checker.yaml \
+            --capabilities CAPABILITY_IAM --tags $TAGS --no-fail-on-empty-changeset
