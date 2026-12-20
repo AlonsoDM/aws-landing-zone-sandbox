@@ -11,7 +11,7 @@ Resources:
         - Key: Name
           Value: sandbox-vpc
   InternetGateway:
-    Type: AWS::EC2::InternetGateway
+    Type: AWS::EC2::InternetGatewey
   GatewayAttachment:
     Type: AWS::EC2::VPCGatewayAttachment
     Properties:
